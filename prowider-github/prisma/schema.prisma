@@ -1,0 +1,215 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  INACTIVE
+  PAST_DUE
+}
+
+enum LeadStatus {
+  PENDING_ALLOCATION
+  ASSIGNED
+}
+
+enum AssignmentType {
+  MANDATORY
+  ROTATION
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+}
+
+enum WebhookProcessingStatus {
+  PROCESSED
+  DUPLICATE_IGNORED
+  INVALID_SIGNATURE
+  PAYMENT_FAILED
+  IGNORED_ALREADY_SETTLED
+  ERROR
+}
+
+model Service {
+  id             Int                    @id
+  code           String                 @unique
+  name           String
+  description    String
+  createdAt      DateTime               @default(now()) @map("created_at")
+  updatedAt      DateTime               @updatedAt @map("updated_at")
+  providers      ProviderService[]
+  allocationRule ServiceAllocationRule?
+  leads          Lead[]
+
+  @@map("services")
+}
+
+model Provider {
+  id                 Int                @id
+  code               String             @unique
+  name               String
+  email              String             @unique
+  isActive           Boolean            @default(true) @map("is_active")
+  monthlyQuota       Int                @default(10) @map("monthly_quota")
+  leadsUsed          Int                @default(0) @map("leads_used")
+  subscriptionStatus SubscriptionStatus @default(ACTIVE) @map("subscription_status")
+  quotaPeriodStart   DateTime           @default(now()) @map("quota_period_start")
+  subscriptionEndsAt DateTime?          @map("subscription_ends_at")
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+  services           ProviderService[]
+  assignments        LeadAssignment[]
+  notifications      Notification[]
+  payments           Payment[]
+
+  @@map("providers")
+}
+
+model ProviderService {
+  providerId Int      @map("provider_id")
+  serviceId  Int      @map("service_id")
+  provider   Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  service    Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@id([providerId, serviceId])
+  @@map("provider_services")
+}
+
+model ServiceAllocationRule {
+  id                       Int      @id @default(autoincrement())
+  serviceId                Int      @unique @map("service_id")
+  requiredProvidersPerLead Int      @default(3) @map("required_providers_per_lead")
+  mandatoryProviderIds     Int[]    @map("mandatory_provider_ids")
+  poolProviderIds          Int[]    @map("pool_provider_ids")
+  rotationCursor           Int      @default(-1) @map("rotation_cursor")
+  totalAssignedLeads       Int      @default(0) @map("total_assigned_leads")
+  updatedAt                DateTime @updatedAt @map("updated_at")
+  service                  Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@map("service_allocation_rules")
+}
+
+model Lead {
+  id                 String           @id @default(cuid())
+  customerName       String           @map("customer_name")
+  mobileNumber       String           @map("mobile_number")
+  mobileNormalized   String           @map("mobile_normalized")
+  city               String
+  serviceId          Int              @map("service_id")
+  description        String
+  status             LeadStatus       @default(PENDING_ALLOCATION)
+  pendingReason      String?          @map("pending_reason")
+  allocationAttempts Int              @default(0) @map("allocation_attempts")
+  assignedAt         DateTime?        @map("assigned_at")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+  service            Service          @relation(fields: [serviceId], references: [id])
+  assignments        LeadAssignment[]
+  notifications      Notification[]
+
+  @@unique([mobileNormalized, serviceId], map: "leads_mobile_service_unique")
+  @@index([serviceId, status])
+  @@index([createdAt(sort: Desc)])
+  @@map("leads")
+}
+
+model LeadAssignment {
+  id             String         @id @default(cuid())
+  leadId         String         @map("lead_id")
+  providerId     Int            @map("provider_id")
+  assignmentType AssignmentType @map("assignment_type")
+  assignedAt     DateTime       @default(now()) @map("assigned_at")
+  lead           Lead           @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  provider       Provider       @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([leadId, providerId], map: "lead_assignments_lead_provider_unique")
+  @@index([providerId, assignedAt(sort: Desc)])
+  @@map("lead_assignments")
+}
+
+model Notification {
+  id          String             @id @default(cuid())
+  leadId      String             @map("lead_id")
+  providerId  Int                @map("provider_id")
+  channel     String             @default("EMAIL")
+  recipient   String
+  subject     String
+  status      NotificationStatus @default(PENDING)
+  attempts    Int                @default(0)
+  maxAttempts Int                @default(5) @map("max_attempts")
+  lastError   String?            @map("last_error")
+  sentAt      DateTime?          @map("sent_at")
+  createdAt   DateTime           @default(now()) @map("created_at")
+  updatedAt   DateTime           @updatedAt @map("updated_at")
+  lead        Lead               @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  provider    Provider           @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([leadId, providerId, channel], map: "notifications_lead_provider_channel_unique")
+  @@index([status, updatedAt])
+  @@map("notifications")
+}
+
+model Payment {
+  id           String         @id @default(cuid())
+  paymentRef   String         @unique @map("payment_ref")
+  providerId   Int            @map("provider_id")
+  planName     String         @default("Monthly Lead Pack (10 Leads)") @map("plan_name")
+  amountCents  Int            @default(49900) @map("amount_cents")
+  currency     String         @default("INR")
+  status       PaymentStatus  @default(PENDING)
+  paidAt       DateTime?      @map("paid_at")
+  failedReason String?        @map("failed_reason")
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+  provider     Provider       @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  events       PaymentEvent[]
+
+  @@index([providerId, createdAt(sort: Desc)])
+  @@map("payments")
+}
+
+model PaymentEvent {
+  id               String                  @id @default(cuid())
+  eventId          String                  @unique @map("event_id")
+  originalEventId  String?                 @map("original_event_id")
+  paymentId        String?                 @map("payment_id")
+  paymentRef       String?                 @map("payment_ref")
+  eventType        String                  @map("event_type")
+  signatureValid   Boolean                 @map("signature_valid")
+  processingStatus WebhookProcessingStatus @map("processing_status")
+  deliveryCount    Int                     @default(1) @map("delivery_count")
+  lastDuplicateAt  DateTime?               @map("last_duplicate_at")
+  rawPayload       String                  @map("raw_payload")
+  errorMessage     String?                 @map("error_message")
+  createdAt        DateTime                @default(now()) @map("created_at")
+  payment          Payment?                @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([paymentId])
+  @@map("payment_events")
+}
+
+model RealtimeEvent {
+  id        BigInt   @id @default(autoincrement())
+  eventType String   @map("event_type")
+  summary   String
+  metadata  Json?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt(sort: Desc)])
+  @@map("realtime_events")
+}
